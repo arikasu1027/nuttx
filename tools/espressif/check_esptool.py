@@ -68,15 +68,41 @@ def check_version(min_esptool_version: str) -> int:
         try:
             version_str = pkg_resources.get_distribution("esptool").version
         except pkg_resources.DistributionNotFound:
-            print("esptool.py not found. Please run: 'pip install esptool'")
-            print("Run make again to create the nuttx.bin image.")
-            return True
+            # Fallback: check if esptool binary exists
+            import shutil
+            esptool_path = shutil.which("esptool") or shutil.which("esptool.py")
+            if esptool_path:
+                import subprocess
+                try:
+                    result = subprocess.run([esptool_path, "version"], capture_output=True, text=True, timeout=5)
+                    version_str = result.stdout.strip().split('\n')[0]
+                except Exception:
+                    print("esptool.py not found. Please run: 'pip install esptool'")
+                    print("Run make again to create the nuttx.bin image.")
+                    return True
+            else:
+                print("esptool.py not found. Please run: 'pip install esptool'")
+                print("Run make again to create the nuttx.bin image.")
+                return True
     else:
         try:
             version_str = version("esptool")
         except PackageNotFoundError:
-            print("esptool.py not found. Please run: 'pip install esptool'")
-            print("Run make again to create the nuttx.bin image.")
+            # Fallback: check if esptool binary exists
+            import shutil
+            esptool_path = shutil.which("esptool") or shutil.which("esptool.py")
+            if esptool_path:
+                import subprocess
+                try:
+                    result = subprocess.run([esptool_path, "version"], capture_output=True, text=True, timeout=5)
+                    version_str = result.stdout.strip().split('\n')[0]
+                except Exception:
+                    print("esptool.py not found. Please run: 'pip install esptool'")
+                    print("Run make again to create the nuttx.bin image.")
+                    return True
+            else:
+                print("esptool.py not found. Please run: 'pip install esptool'")
+                print("Run make again to create the nuttx.bin image.")
             return True
 
     esptool_version = parse_version(version_str)

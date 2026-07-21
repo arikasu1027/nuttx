@@ -26,7 +26,7 @@
 
 #include <nuttx/config.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <sys/types.h>
 
@@ -162,6 +162,10 @@ int board_i2c_init(void)
 
 #ifdef CONFIG_ESPRESSIF_I2C_PERIPH_SLAVE_MODE
   ret = i2c_slave_driver_init(ESPRESSIF_I2C0_SLAVE, I2C0_SLAVE_ADDR);
+#endif
+
+#ifdef CONFIG_ESPRESSIF_LP_I2C0
+  ret = i2c_driver_init(ESPRESSIF_LP_I2C0);
 #endif
 
   return ret;

@@ -33,7 +33,7 @@
 #include <stdbool.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arch/board/board.h>
 #include <nuttx/irq.h>
@@ -55,6 +55,9 @@
 #include "hal/twai_periph.h"
 #include "soc/gpio_sig_map.h"
 #include "soc/reg_base.h"
+#ifdef CONFIG_PM
+#  include "include/esp_pm.h"
+#endif
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -93,6 +96,20 @@
 #    define TWAI1_TIMING_CONFIG TWAI_TIMING_CONFIG_500KBITS()
 #  else
 #    define TWAI1_TIMING_CONFIG TWAI_TIMING_CONFIG_800KBITS()
+#  endif
+#endif
+
+#ifdef CONFIG_ESPRESSIF_TWAI2
+#  ifdef CONFIG_TWAI2_TIMING_100KBITS
+#    define TWAI2_TIMING_CONFIG TWAI_TIMING_CONFIG_100KBITS()
+#  elif CONFIG_TWAI2_TIMING_125KBITS
+#    define TWAI2_TIMING_CONFIG TWAI_TIMING_CONFIG_125KBITS()
+#  elif CONFIG_TWAI2_TIMING_250KBITS
+#    define TWAI2_TIMING_CONFIG TWAI_TIMING_CONFIG_250KBITS()
+#  elif CONFIG_TWAI2_TIMING_500KBITS
+#    define TWAI2_TIMING_CONFIG TWAI_TIMING_CONFIG_500KBITS()
+#  else
+#    define TWAI2_TIMING_CONFIG TWAI_TIMING_CONFIG_800KBITS()
 #  endif
 #endif
 
@@ -142,6 +159,9 @@ struct esp_twai_dev_s
   int8_t cpuint;                  /* CPU interrupt assigned to this TWAI */
   twai_hal_context_t ctx;         /* Context struct of common layer */
   twai_timing_config_t t_config;  /* Timing struct of common layer */
+#ifdef CONFIG_PM
+  esp_pm_lock_handle_t pm_lock;   /* Power management lock */
+#endif
 };
 
 /****************************************************************************
@@ -190,6 +210,9 @@ static struct esp_twai_dev_s g_twai0priv =
   .port             = 0,
   .cpuint           = -ENOMEM,
   .t_config         = TWAI0_TIMING_CONFIG,
+#ifdef CONFIG_PM
+  .pm_lock          = NULL,
+#endif
 };
 
 static struct can_dev_s g_twai0dev =
@@ -205,6 +228,9 @@ static struct esp_twai_dev_s g_twai1priv =
   .port             = 1,
   .cpuint           = -ENOMEM,
   .t_config         = TWAI1_TIMING_CONFIG,
+#ifdef CONFIG_PM
+  .pm_lock          = NULL,
+#endif
 };
 
 static struct can_dev_s g_twai1dev =
@@ -213,6 +239,24 @@ static struct can_dev_s g_twai1dev =
   .cd_priv          = &g_twai1priv,
 };
 #endif /* CONFIG_ESPRESSIF_TWAI1 */
+
+#ifdef CONFIG_ESPRESSIF_TWAI2
+static struct esp_twai_dev_s g_twai2priv =
+{
+  .port             = 2,
+  .cpuint           = -ENOMEM,
+  .t_config         = TWAI2_TIMING_CONFIG,
+#ifdef CONFIG_PM
+  .pm_lock          = NULL,
+#endif
+};
+
+static struct can_dev_s g_twai2dev =
+{
+  .cd_ops           = &g_twaiops,
+  .cd_priv          = &g_twai2priv,
+};
+#endif /* CONFIG_ESPRESSIF_TWAI2 */
 
 static const twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
@@ -272,6 +316,13 @@ static void esp_twai_reset(struct can_dev_s *dev)
   ret = twai_hal_init(&priv->ctx, &hal_config);
   ASSERT(ret);
   twai_hal_configure(&priv->ctx, &priv->t_config, &f_config, 0);
+
+#ifdef CONFIG_PM
+  if (priv->pm_lock)
+    {
+      esp_pm_lock_acquire(priv->pm_lock);
+    }
+#endif
 
   /* Restart the TWAI */
 
@@ -799,6 +850,10 @@ struct can_dev_s *esp_twaiinitialize(int port)
 {
   struct can_dev_s *dev;
   irqstate_t flags;
+#ifdef CONFIG_PM
+  int ret;
+  struct esp_twai_dev_s *priv;
+#endif
 
   caninfo("TWAI%" PRIu8 "\n",  port);
 
@@ -842,11 +897,58 @@ struct can_dev_s *esp_twaiinitialize(int port)
   else
 #endif
 
+#ifdef CONFIG_ESPRESSIF_TWAI2
+  if (port == 2)
+    {
+      int tx_sig = twai_periph_signals[2].tx_sig;
+      int rx_sig = twai_periph_signals[2].rx_sig;
+
+      /* Configure CAN GPIO pins */
+
+      esp_gpio_matrix_out(CONFIG_ESPRESSIF_TWAI2_TXPIN, tx_sig, 0, 0);
+      esp_configgpio(CONFIG_ESPRESSIF_TWAI2_TXPIN, TX_PIN_ATTR);
+
+      esp_gpio_matrix_in(CONFIG_ESPRESSIF_TWAI2_RXPIN, rx_sig, 0);
+      esp_configgpio(CONFIG_ESPRESSIF_TWAI2_RXPIN, RX_PIN_ATTR);
+
+      dev = &g_twai2dev;
+    }
+  else
+#endif
+
     {
       canerr("ERROR: Unsupported port: %d\n", port);
       leave_critical_section(flags);
       return NULL;
     }
+
+#ifdef CONFIG_PM
+  priv = (struct esp_twai_dev_s *)dev->cd_priv;
+
+  if (priv->pm_lock == NULL)
+    {
+#  if TWAI_LL_SUPPORT(APB_CLK)
+      if (TWAI_CLK_SRC_DEFAULT == TWAI_CLK_SRC_APB)
+        {
+          ret = esp_pm_lock_create(ESP_PM_APB_FREQ_MAX,
+                                   0,
+                                   twai_periph_signals[port].module_name,
+                                   &priv->pm_lock);
+        }
+#  else
+      ret = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP,
+                               0,
+                               twai_periph_signals[port].module_name,
+                               &priv->pm_lock);
+#  endif
+      if (ret != OK)
+        {
+          canerr("Failed to create TWAI%" PRIu8 "PM lock\n", port);
+          leave_critical_section(flags);
+          return NULL;
+        }
+    }
+#endif
 
   /* Then just perform a TWAI reset operation */
 
